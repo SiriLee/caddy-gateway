@@ -104,7 +104,7 @@ Caddy 用它完成 ACME **DNS-01** 验证：在 DNS 里临时加 TXT 记录，�
 
 **现实约束**：家庭宽带常禁用入站 80/443，所以本文用高位外部端口；证书只认域名、不认端口，URL 变成 `https://<SITE>:<EXTERNAL_PORT>`。Caddy 站点地址不写端口（默认监听 443），外部端口只存在于浏览器地址和路由器映射里。Caddy 的 Host 匹配会忽略端口，已验证 `Host: <SITE>:<EXTERNAL_PORT>` 能匹配无端口的站点块。
 
-80 不做映射，因此关闭自动 HTTP→HTTPS 跳转（见下一节），直接使用 `https://...:高位端口`。如果你有标准 80/443，可恢复自动跳转并让用户访问裸域名。
+80 不做映射，因此关闭自动 HTTP→HTTPS 跳转（见下一节），直接使用 `https://<SITE>:<EXTERNAL_PORT>`。在这种非标准端口上，可启用 Caddy 的 `http_redirect` listener wrapper：用户只输入 `<SITE>:<EXTERNAL_PORT>`（省略 `https://`）时，浏览器先向该端口发明文 HTTP，Caddy 在 TLS 握手前识别后返回 308 到 `https://<SITE>:<EXTERNAL_PORT>`，路径和查询串保留。这不监听 80，也不需要额外的 HTTP 映射。如果你有标准 80/443，可恢复自动跳转并让用户访问裸域名。
 
 ---
 
@@ -178,14 +178,21 @@ sudo systemctl enable --now caddy
 }
 ```
 
-全局块先关闭自动跳转：
+全局块关闭自动跳转，并在 443 监听器上识别明文 HTTP 请求：
 
 ```caddyfile
 {
     auto_https disable_redirects
+    servers :443 {
+        listener_wrappers {
+            http_redirect
+            tls
+        }
+    }
 }
 ```
 
+- `http_redirect` 必须在 `tls` 之前；它让仅输入 `<SITE>:<EXTERNAL_PORT>`（浏览器先发明文 HTTP）的请求得到 308，再以 HTTPS 重连同一端口。目标端口来自请求的 `Host`，所以地址里仍要保留 `:<EXTERNAL_PORT>`；它不会监听 80，也不能让不带端口的裸域名可用；
 - `tls { dns cloudflare ... }` 对站点做 DNS-01；Caddy 自动申请、续期，不需要 80/443 入站；
 - `reverse_proxy` 处理 HTTP、WebSocket 等 HTTP 层流量；Caddy 自动加 `X-Forwarded-For` / `X-Forwarded-Proto`；
 - 证书续期时仍需要 Cloudflare Token；**换 Token 后要 `systemctl restart caddy`**，reload 不会让运行中的进程换环境；
@@ -367,6 +374,9 @@ ss -tlnH | grep -E ':(443|<APP_PORT>)\b'
 curl -sS -I https://<SITE>:<EXTERNAL_PORT>/
 curl -sS -I -u '<SITE_USER>:<站点密码>' https://<SITE>:<EXTERNAL_PORT>/
 
+# 省略协议时，明文 HTTP 打到同一外部端口应返回 308 到 HTTPS（保留端口）
+curl -sS -I http://<SITE>:<EXTERNAL_PORT>/
+
 # 证书
 echo | openssl s_client -connect <SITE>:<EXTERNAL_PORT> -servername <SITE> 2>/dev/null \
   | openssl x509 -noout -subject -issuer -dates
@@ -385,6 +395,7 @@ curl -sS -I https://<SITE>:<EXTERNAL_PORT>/
 - [ ] gzip/zstd 生效；安全响应头存在；
 - [ ] API 创建/读取/上传/下载等完整流程可用（用临时/真实账号）；
 - [ ] `ss` 只看到 Caddy 的 443 必要监听；应用端口不在 LAN/公网监听；
+- [ ] 向 `<SITE>:<EXTERNAL_PORT>` 发明文 HTTP 返回 308，`Location` 指向 `https://<SITE>:<EXTERNAL_PORT>/...`；
 - [ ] 旧 LAN 直连端口从 LAN 和外网都不可连；
 - [ ] 证书 CN/SAN 正确，自动续期时间正常；
 - [ ] 认证用户多/少一个、改密码后的行为符合预期；
@@ -439,7 +450,7 @@ sudo groupdel caddy 2>/dev/null || true
 - **Caddy 不是 VPN/抗 DDoS**：它只做 HTTP(S) 层；标准构建没有内置限流/WAF。
 - **Basic Auth 不是账户系统**：它是共享/个人站点凭据，没有自助管理；每个用的人都要有凭据；密码损坏/改密后浏览器缓存可能需要清理；敏感站点必须在 HTTPS 上。
 - **应用层的真实 IP**：别忘了配 `trusted_proxies`/`reverseProxy`；否则限速和审计看到的是代理地址；但只应在应用不能被外部直连时才信任转发头。
-- **80 跳转**：本方案不做 80 映射；`auto_https disable_redirects` 后不要指望 `http://` 能跳 `https://`；用户需用完整 `https://<SITE>:<EXTERNAL_PORT>`。
+- **80 跳转与省略协议**：本方案不映射、不监听 80，所以 `http://<SITE>`（强制 80）不可用；用户必须带 `:<EXTERNAL_PORT>`。省略 `https://` 输入 `<SITE>:<EXTERNAL_PORT>` 时，由 443 上的 `http_redirect` 返回 308 到 HTTPS 同一端口；它不是 80 端口跳转，也不能省掉端口。只有标准 80/443 被运营商放通并完成映射，才能恢复自动跳转和裸域名访问。
 - **端口不一致**：外部端口与 Caddy 本机监听端口可以不同（由路由器映射），但 URL 必须使用外部端口；Caddy 不知道外部端口，不要依赖生成的重定向。
 - **DNS-01 依赖 Token**：续期时 Token 必须有效；换 Token 后重启 Caddy；Token 权限只给目标 zone 的 DNS 编辑 + zone 读取。
 - **访问日志的查询串**：`?code=`/token 会进日志；默认不启用访问日志，开启前必须过滤。
