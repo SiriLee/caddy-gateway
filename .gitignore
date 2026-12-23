@@ -1,0 +1,7 @@
+# 本机实例取值（域名、IP、站点用户、Token 路径）：不入库，只保留私有层约定
+local/*
+!local/README.md
+
+# 运行产物
+*.log
+*.bak

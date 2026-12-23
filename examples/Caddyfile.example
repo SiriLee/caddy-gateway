@@ -1,0 +1,60 @@
+# Caddyfile 模板。先把所有 <...> 占位符替换成实际值，再用
+# `caddy validate --config Caddyfile --adapter caddyfile` 校验。
+#
+# 适用前提：80/443 入站不可用，公网高位端口映射到本机 443；
+# 因此不需要 HTTP->HTTPS 跳转，并由 DNS-01 验证证书。
+
+{
+    auto_https disable_redirects
+}
+
+# 静态前端 + API，整站 Basic Auth（访问模型 A）。
+<SITE> {
+    tls {
+        dns cloudflare {env.CF_API_TOKEN}
+    }
+
+    # 每个站点用户一行：用户名 + `caddy hash-password` 生成的 bcrypt 哈希。
+    basic_auth {
+        <SITE_USER> <BCRYPT_HASH>
+    }
+
+    root * /srv/<APP_NAME>/web
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+    }
+
+    @api path /api/* /healthz
+    handle @api {
+        reverse_proxy 127.0.0.1:<APP_PORT>
+    }
+
+    @assets path /assets/*
+    handle @assets {
+        header Cache-Control "public, max-age=31536000, immutable"
+        file_server
+    }
+
+    @has_ext path_regexp \.[^/]+$
+    handle @has_ext {
+        header Cache-Control "no-cache"
+        file_server
+    }
+
+    handle {
+        header Cache-Control "no-cache"
+        try_files {path} /index.html
+        file_server
+    }
+}
+
+# 仅反向代理、站点层不认证的站点（由应用自己的账户把关）。
+#<OTHER_SITE> {
+#    tls {
+#        dns cloudflare {env.CF_API_TOKEN}
+#    }
+#    reverse_proxy 127.0.0.1:<OTHER_APP_PORT>
+#}
